@@ -1,0 +1,185 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  --color-bg: #fff7fb;
+  --color-panel: #ffffff;
+  --color-raised: #fdf2f8;
+  --color-line: #f6d3e3;
+  --color-text: #3a1029;
+  --color-muted: #9b7088;
+
+  --color-hit: #e11d74; /* right digit, right place */
+  --color-near: #fbcfe8; /* in the number, wrong place */
+  --color-near-ink: #9d174d;
+  --color-miss: #f3edf0; /* not in the number */
+  --color-miss-ink: #b3a3ad;
+
+  --color-me: #db2777;
+  --color-foe: #a21caf;
+}
+
+html,
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+body {
+  background-image:
+    radial-gradient(50rem 28rem at 0% -10%, rgb(244 114 182 / 0.22), transparent 60%),
+    radial-gradient(45rem 28rem at 110% 0%, rgb(217 70 239 / 0.12), transparent 60%),
+    radial-gradient(40rem 24rem at 50% 120%, rgb(251 207 232 / 0.5), transparent 60%);
+  background-attachment: fixed;
+}
+
+.card-shadow {
+  box-shadow:
+    0 1px 2px rgb(157 23 77 / 0.06),
+    0 24px 48px -24px rgb(219 39 119 / 0.35);
+}
+
+/* Digit tiles */
+.tile {
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  border-radius: 0.6rem;
+  border: 1.5px solid var(--color-line);
+  background: #fff;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.tile[data-mark="correct"] {
+  background: var(--color-hit);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 12px -4px rgb(225 29 116 / 0.55);
+}
+.tile[data-mark="present"] {
+  background: var(--color-near);
+  border-color: #f9a8d4;
+  color: var(--color-near-ink);
+}
+.tile[data-mark="absent"] {
+  background: var(--color-miss);
+  border-color: transparent;
+  color: var(--color-miss-ink);
+}
+
+/* Typing boxes */
+.tile[data-state="empty"] {
+  background: #fff;
+}
+.tile[data-state="filled"] {
+  border-color: #f472b6;
+  background: #fff;
+  animation: pop 0.12s ease-out;
+}
+.tile[data-state="caret"] {
+  border-color: var(--color-me);
+  box-shadow: 0 0 0 3px rgb(219 39 119 / 0.15);
+}
+.caret {
+  width: 2px;
+  height: 45%;
+  border-radius: 1px;
+  background: var(--color-me);
+  animation: blink 1s steps(1) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes pop {
+  0% {
+    transform: scale(0.88);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Little count chips inside the row summaries */
+.chip {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.25rem;
+  border-radius: 0.35rem;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.75rem;
+}
+.chip-hit {
+  background: var(--color-hit);
+  color: #fff;
+}
+.chip-near {
+  background: var(--color-near);
+  color: var(--color-near-ink);
+}
+
+.reveal {
+  animation: flip 0.5s cubic-bezier(0.2, 0.7, 0.3, 1.15) both;
+}
+
+@keyframes flip {
+  0% {
+    transform: perspective(300px) rotateX(-90deg);
+    opacity: 0.3;
+  }
+  100% {
+    transform: perspective(300px) rotateX(0);
+    opacity: 1;
+  }
+}
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-6px);
+  }
+  40%,
+  80% {
+    transform: translateX(6px);
+  }
+}
+.shake {
+  animation: shake 0.35s ease-in-out;
+}
+@keyframes rise {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.rise {
+  animation: rise 0.35s ease-out both;
+}
+
+.secret-mask {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal,
+  .shake,
+  .rise {
+    animation: none;
+  }
+}
