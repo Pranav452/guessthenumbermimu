@@ -16,7 +16,12 @@ export interface Store {
   replace(room: Room, expected: number): Promise<boolean>;
   /** Mark `seat` as here right now and report who is online. */
   presence(code: string, seat: Seat): Promise<[boolean, boolean]>;
+  /** A pair's changu mangu tab across all rooms: tabField → seconds. */
+  getTab(pair: string): Promise<Record<string, number>>;
+  addTab(pair: string, field: string, secs: number): Promise<void>;
 }
+
+const TAB_TTL_S = 400 * 24 * 60 * 60; // keep tabs for about a year
 
 export class StoreMissingError extends Error {}
 
@@ -52,15 +57,28 @@ function redisStore(redis: Redis): Store {
       const seen = results[1] as unknown[];
       return [seen[0] != null, seen[1] != null];
     },
+    async getTab(pair) {
+      const all = await redis.hgetall<Record<string, number>>(`mimu:tab:${pair}`);
+      return all ?? {};
+    },
+    async addTab(pair, field, secs) {
+      const key = `mimu:tab:${pair}`;
+      await redis.pipeline().hincrby(key, field, secs).expire(key, TAB_TTL_S).exec();
+    },
   };
 }
 
-type Mem = { rooms: Map<string, { room: Room; expires: number }>; seen: Map<string, number> };
+type Mem = {
+  rooms: Map<string, { room: Room; expires: number }>;
+  seen: Map<string, number>;
+  tabs: Map<string, Record<string, number>>;
+};
 
 function memoryStore(): Store {
   // Kept on globalThis so dev hot-reloads don't wipe running games.
   const g = globalThis as unknown as { __mimu?: Mem };
-  const mem = (g.__mimu ??= { rooms: new Map(), seen: new Map() });
+  const mem = (g.__mimu ??= { rooms: new Map(), seen: new Map(), tabs: new Map() });
+  mem.tabs ??= new Map();
   const read = (code: string) => {
     const hit = mem.rooms.get(code);
     if (hit && hit.expires < Date.now()) mem.rooms.delete(code);
@@ -89,6 +107,14 @@ function memoryStore(): Store {
       mem.seen.set(`${code}:${seat}`, now + SEEN_S * 1000);
       const on = (s: number) => (mem.seen.get(`${code}:${s}`) ?? 0) > now;
       return [on(0), on(1)];
+    },
+    async getTab(pair) {
+      return { ...(mem.tabs.get(pair) ?? {}) };
+    },
+    async addTab(pair, field, secs) {
+      const tab = mem.tabs.get(pair) ?? {};
+      tab[field] = (tab[field] ?? 0) + secs;
+      mem.tabs.set(pair, tab);
     },
   };
 }

@@ -10,6 +10,8 @@ type Body = {
   code?: string;
   playerId?: string;
   name?: string;
+  digits?: number;
+  tz?: string;
   secret?: string;
   guess?: string;
 };
@@ -55,7 +57,7 @@ export async function POST(request: Request) {
     switch (body.action) {
       case "create": {
         for (let i = 0; i < 10; i++) {
-          const room = game.newRoom(game.newCode(), body.name);
+          const room = game.newRoom(game.newCode(), body.name, body.digits, body.tz);
           if (await store.create(room)) return reply(store, room, 0, { code: room.code, playerId: room.players[0].id });
         }
         return fail("Couldn't open a room. Try again.");
@@ -68,7 +70,8 @@ export async function POST(request: Request) {
         if (seat !== null) return reply(store, room, seat, { code, playerId: body.playerId }); // already in
 
         const player = game.newPlayer(body.name);
-        const res = await mutate(store, code, (r) => game.addPlayer(r, player));
+        const saved = await store.getTab(game.pairKey(room.players[0].name, player.name));
+        const res = await mutate(store, code, (r) => game.addPlayer(r, player, saved));
         if ("error" in res) return fail(res.error, { fatal: true });
         return reply(store, res.room, 1, { code, playerId: player.id });
       }
@@ -93,7 +96,15 @@ export async function POST(request: Request) {
           return game.askRematch(r, seat);
         });
         if ("error" in res) return fail(res.error, { fatal: !!res.fatal });
-        return reply(store, res.room, game.seatOf(res.room, body.playerId)!);
+
+        // A guess that ended the round with a winner: save the reward to this pair's long-term tab.
+        const { room } = res;
+        if (action === "guess" && room.phase === "over" && typeof room.winner === "number") {
+          const [a, b] = room.players;
+          const winner = room.players[room.winner]!;
+          await store.addTab(game.pairKey(a.name, b!.name), game.tabField(game.dayOf(room.tz), winner.name), game.REWARD_SECS);
+        }
+        return reply(store, room, game.seatOf(room, body.playerId)!);
       }
 
       default:

@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DigitBoxes } from "@/components/DigitBoxes";
-import { GuessRow, Legend, Tile } from "@/components/Tiles";
+import { GuessRow, Legend, TileRow } from "@/components/Tiles";
 import { NAME_KEY, onView, playerIds, request } from "@/lib/api";
-import { DIGITS, type GameView, type Guess, type PlayerView } from "@/lib/types";
+import type { GameView, Guess, PlayerView } from "@/lib/types";
 
 export default function RoomClient() {
   const params = useParams<{ code: string }>();
@@ -66,19 +66,83 @@ export default function RoomClient() {
   if (error) body = <ErrorCard message={error} />;
   else if (playerId === null) body = <JoinCard code={code} onJoin={join} />;
   else if (!view) body = <p className="m-auto text-muted">Connecting…</p>;
-  else if (view.phase === "waiting") body = <Waiting code={code} />;
+  else if (view.phase === "waiting") body = <Waiting code={code} digits={view.digits} />;
   else if (view.phase === "setting") body = <PickSecret key={view.round} view={view} />;
   else body = <Match key={view.round} view={view} />;
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-4xl flex-col px-3 sm:px-6">
       <TopBar code={code} view={view} online={online} />
+      {view && view.phase !== "waiting" && !error && <TabStrip view={view} />}
       {body}
     </div>
   );
 }
 
 /* ───────────────────────── chrome ───────────────────────── */
+
+/** 0 → "0s", 45 → "45s", 125 → "2m 5s" */
+function formatSecs(secs: number) {
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  const r = secs % 60;
+  return r ? `${m}m ${r}s` : `${m}m`;
+}
+
+function dayLabel(day: string, today: string) {
+  if (day === today) return "Today";
+  return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}
+
+/** The changu mangu tab: what each player has won today, with past days on tap. */
+function TabStrip({ view }: { view: GameView }) {
+  const [open, setOpen] = useState(false);
+  const opp = view.players[1 - view.you];
+  if (!opp) return null;
+  const today = view.tab.days.find((d) => d.day === view.tab.today)?.secs ?? [0, 0];
+  const past = view.tab.days.filter((d) => d.day !== view.tab.today);
+  return (
+    <div className="mt-2 rounded-xl border border-line bg-white/80 text-xs sm:text-sm">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left"
+      >
+        <span className="font-semibold text-me">💗 Changu mangu today</span>
+        <span className="ml-auto whitespace-nowrap font-mono">
+          <span className="text-me">You {formatSecs(today[view.you])}</span>
+          <span className="text-muted"> · </span>
+          <span className="text-foe">
+            {opp.name} {formatSecs(today[1 - view.you])}
+          </span>
+        </span>
+        <span className="text-muted">{open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+        <div className="border-t border-line px-3 py-2 text-muted">
+          <p>Every win adds {view.tab.reward} sec to the winner&apos;s tab. The other person pays up!</p>
+          {past.length > 0 ? (
+            <ul className="mt-2 space-y-1">
+              {past.map((d) => (
+                <li key={d.day} className="flex justify-between gap-3 font-mono">
+                  <span className="font-sans">{dayLabel(d.day, view.tab.today)}</span>
+                  <span>
+                    <span className="text-me">You {formatSecs(d.secs[view.you])}</span> ·{" "}
+                    <span className="text-foe">
+                      {opp.name} {formatSecs(d.secs[1 - view.you])}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1">Past days will show up here.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function TopBar({ code, view, online }: { code: string; view: GameView | null; online: boolean }) {
   const opp = view ? view.players[1 - view.you] : null;
@@ -90,7 +154,9 @@ function TopBar({ code, view, online }: { code: string; view: GameView | null; o
       <span className="rounded-md border border-line px-2 py-0.5 font-mono text-xs tracking-widest text-muted">{code}</span>
       {view && view.phase !== "waiting" && opp && (
         <span className="ml-auto flex items-center gap-2 whitespace-nowrap">
-          <span className="hidden text-muted sm:inline">Round {view.round}</span>
+          <span className="hidden text-muted sm:inline">
+            Round {view.round} · {view.digits} digits
+          </span>
           <span className="font-mono">
             <span className="text-me">You {view.score[view.you]}</span>
             <span className="text-muted"> : </span>
@@ -168,7 +234,7 @@ function JoinCard({ code, onJoin }: { code: string; onJoin: (name: string) => Pr
 
 /* ───────────────────────── waiting for player 2 ───────────────────────── */
 
-function Waiting({ code }: { code: string }) {
+function Waiting({ code, digits }: { code: string; digits: number }) {
   const link = `${window.location.origin}/room/${code}`;
   const inputRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
@@ -187,6 +253,7 @@ function Waiting({ code }: { code: string }) {
     <Card className="m-auto w-full max-w-md text-center">
       <p className="text-sm text-muted">Room code</p>
       <p className="mt-1 font-mono text-5xl font-bold tracking-[0.3em] text-me">{code}</p>
+      <p className="mt-2 text-sm font-medium text-foe">{digits}-digit duel</p>
       <p className="mt-5 text-sm text-muted">Send this link to your friend:</p>
       <div className="mt-2 flex gap-2">
         <input
@@ -219,13 +286,14 @@ function PickSecret({ view }: { view: GameView }) {
   const [shake, setShake] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const locked = !!view.mySecret && !editing;
+  const n = view.digits;
   const firstName = view.starter === view.you ? "You" : opp.name;
 
   const lock = async () => {
-    if (value.length !== DIGITS) {
+    if (value.length !== n) {
       setShake(true);
       setTimeout(() => setShake(false), 400);
-      return setError(`Your number needs exactly ${DIGITS} digits.`);
+      return setError(`Your number needs exactly ${n} digits.`);
     }
     const res = await request("secret", { code: view.code, playerId: playerIds.get(view.code), secret: value });
     if (!res.ok) return setError(res.error);
@@ -234,7 +302,7 @@ function PickSecret({ view }: { view: GameView }) {
   };
 
   const random = () => {
-    setValue(Array.from({ length: DIGITS }, () => Math.floor(Math.random() * 10)).join(""));
+    setValue(Array.from({ length: n }, () => Math.floor(Math.random() * 10)).join(""));
     setError(null);
     inputRef.current?.focus(); // so Enter locks it in instead of re-rolling
   };
@@ -247,16 +315,12 @@ function PickSecret({ view }: { view: GameView }) {
         <p className="mt-1 text-muted">
           {locked
             ? `${opp.name} will try to guess it.`
-            : `${DIGITS} digits. Repeats and leading zeros are fine. ${opp.name} won't see it.`}
+            : `${n} digits. Repeats and leading zeros are fine. ${opp.name} won't see it.`}
         </p>
 
         {locked ? (
-          <div className="mt-5 flex items-center gap-3">
-            <div className="flex gap-1.5">
-              {(show ? view.mySecret! : "•".repeat(DIGITS)).split("").map((d, i) => (
-                <Tile key={i} digit={d} mark="correct" size="lg" />
-              ))}
-            </div>
+          <div className="mt-5">
+            <TileRow value={show ? view.mySecret! : "•".repeat(n)} length={n} mark="correct" size="lg" />
           </div>
         ) : (
           <form
@@ -269,6 +333,7 @@ function PickSecret({ view }: { view: GameView }) {
             <DigitBoxes
               inputRef={inputRef}
               value={value}
+              length={n}
               onChange={(v) => {
                 setValue(v);
                 setError(null);
@@ -313,7 +378,7 @@ function PickSecret({ view }: { view: GameView }) {
         </div>
       </Card>
       <div className="mt-5 px-1">
-        <Legend compact />
+        <Legend />
       </div>
     </div>
   );
@@ -340,6 +405,7 @@ function Match({ view }: { view: GameView }) {
   const me = view.players[you] as PlayerView;
   const playing = view.phase === "playing";
   const myTurn = playing && view.turn === you;
+  const n = view.digits;
 
   const mine = view.guesses.filter((g) => g.by === you);
   const theirs = view.guesses.filter((g) => g.by === foe);
@@ -359,7 +425,7 @@ function Match({ view }: { view: GameView }) {
 
   const submit = async () => {
     if (!myTurn || sending) return;
-    if (draft.length !== DIGITS) return bump(`Type all ${DIGITS} digits.`);
+    if (draft.length !== n) return bump(`Type all ${n} digits.`);
     setSending(true);
     const res = await request("guess", { code: view.code, playerId: playerIds.get(view.code), guess: draft });
     setSending(false);
@@ -401,7 +467,8 @@ function Match({ view }: { view: GameView }) {
           tone="me"
           active={myTurn}
           rows={mine}
-          target={view.opponentSecret ?? "?".repeat(DIGITS)}
+          length={n}
+          target={view.opponentSecret ?? "?".repeat(n)}
           targetRevealed={!!view.opponentSecret}
         />
         <Board
@@ -410,7 +477,8 @@ function Match({ view }: { view: GameView }) {
           tone="foe"
           active={playing && !myTurn}
           rows={theirs}
-          target={showMine ? view.mySecret ?? "" : "•".repeat(DIGITS)}
+          length={n}
+          target={showMine ? view.mySecret ?? "" : "•".repeat(n)}
           targetRevealed
           onToggleTarget={() => setShowMine((s) => !s)}
           targetHidden={!showMine}
@@ -434,6 +502,8 @@ function Match({ view }: { view: GameView }) {
               <DigitBoxes
                 inputRef={inputRef}
                 value={draft}
+                length={n}
+                className="min-w-0 flex-1"
                 onChange={(v) => {
                   setDraft(v);
                   setError(null);
@@ -461,6 +531,7 @@ function Board({
   tone,
   active,
   rows,
+  length,
   target,
   targetRevealed,
   targetHidden,
@@ -472,6 +543,7 @@ function Board({
   tone: "me" | "foe";
   active: boolean;
   rows: Guess[];
+  length: number;
   target: string;
   targetRevealed: boolean;
   targetHidden?: boolean;
@@ -504,17 +576,15 @@ function Board({
             </button>
           )}
         </div>
-        <div className="mt-2 flex gap-1 sm:gap-1.5">
-          {target.split("").map((d, i) => (
-            <Tile key={i} digit={d} className={targetRevealed && !targetHidden ? "" : "opacity-50"} />
-          ))}
+        <div className="mt-2">
+          <TileRow value={target} length={length} className={targetRevealed && !targetHidden ? "" : "opacity-50"} />
         </div>
       </header>
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-4">
         {rows.length === 0 && !footer && <p className="text-sm text-muted">No guesses yet.</p>}
         <ol className="flex flex-col gap-2.5 sm:gap-2">
           {rows.map((g, i) => (
-            <GuessRow key={g.at + g.value} guess={g} animate={i >= alreadyShown} />
+            <GuessRow key={g.at + g.value} guess={g} length={length} animate={i >= alreadyShown} />
           ))}
           {footer && <li>{footer}</li>}
         </ol>
@@ -587,6 +657,12 @@ function Result({
     : won
       ? `${mine.length} guess${mine.length === 1 ? "" : "es"}. ${opp.name}'s number was ${view.opponentSecret}.`
       : `${theirs.length} guess${theirs.length === 1 ? "" : "es"}. Their number was ${view.opponentSecret}.`;
+  const reward = view.tab.reward;
+  const tabLine = draw
+    ? "No changu mangu this round."
+    : won
+      ? `+${reward} sec of changu mangu on your tab 💗`
+      : `+${reward} sec of changu mangu on ${opp.name}'s tab 💗`;
 
   const rematch = async () => {
     setAsked(true);
@@ -599,6 +675,9 @@ function Result({
       <div>
         <p className={`text-2xl font-bold ${draw ? "text-foe" : won ? "text-hit" : "text-foe"}`}>{headline}</p>
         <p className="mt-1 text-sm text-muted">{detail}</p>
+        <p className={`mt-2 inline-block rounded-full px-3 py-1 text-sm font-semibold ${draw ? "bg-raised text-muted" : "bg-near text-near-ink"}`}>
+          {tabLine}
+        </p>
       </div>
       <div className="flex w-full gap-2">
         <Link href="/" className="rounded-lg border border-line px-4 py-3 text-sm text-muted hover:text-text">

@@ -2,13 +2,14 @@
 // Secrets live only here and in storage: players get a per-seat view and never see
 // the opponent's number until the round is over.
 
-import { DIGITS, type GameView, type Guess, type Mark, type Phase, type Seat } from "./types";
+import { validDigits, type GameView, type Guess, type Phase, type Seat } from "./types";
 
 export type Player = { id: string; name: string; secret: string | null; wantsRematch: boolean };
 
 export type Room = {
   code: string;
   v: number; // bumped on every change; used for safe concurrent writes
+  digits: number; // 5, 6 or 7, picked by whoever creates the room
   players: [Player, Player | null];
   phase: Phase; // waiting → setting → playing → over → (rematch) setting …
   starter: Seat;
@@ -18,29 +19,43 @@ export type Room = {
   winner: Seat | "draw" | null;
   round: number;
   score: [number, number];
+  tz: string; // room creator's time zone, so "today" means their day
+  /** Changu mangu tab: seconds earned per day ("2026-12-12") by seat */
+  tab: Record<string, [number, number]>;
 };
+
+/** Seconds of changu mangu the winner earns per win. */
+export const REWARD_SECS = 5;
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ"; // letters only, so codes never look like guesses
 
-/** Wordle-style scoring, duplicate-safe. */
-export function score(secret: string, guess: string): Mark[] {
-  const marks: Mark[] = Array(DIGITS).fill("absent");
+/**
+ * Count-only scoring (duplicate-safe). Players learn how many digits are right,
+ * never which ones, so only the two counts are ever stored or sent.
+ */
+export function score(secret: string, guess: string): { correct: number; present: number } {
+  let correct = 0;
+  let present = 0;
   const left: Record<string, number> = {};
-  for (let i = 0; i < DIGITS; i++) {
-    if (guess[i] === secret[i]) marks[i] = "correct";
-    else left[secret[i]] = (left[secret[i]] ?? 0) + 1;
-  }
-  for (let i = 0; i < DIGITS; i++) {
-    if (marks[i] === "correct") continue;
-    if ((left[guess[i]] ?? 0) > 0) {
-      marks[i] = "present";
-      left[guess[i]]--;
+  const unmatched: string[] = [];
+  for (let i = 0; i < secret.length; i++) {
+    if (guess[i] === secret[i]) correct++;
+    else {
+      left[secret[i]] = (left[secret[i]] ?? 0) + 1;
+      unmatched.push(guess[i]);
     }
   }
-  return marks;
+  for (const d of unmatched) {
+    if ((left[d] ?? 0) > 0) {
+      present++;
+      left[d]--;
+    }
+  }
+  return { correct, present };
 }
 
-export const isNumber = (v: unknown): v is string => typeof v === "string" && new RegExp(`^\\d{${DIGITS}}$`).test(v);
+export const isNumber = (v: unknown, digits: number): v is string =>
+  typeof v === "string" && new RegExp(`^\\d{${digits}}$`).test(v);
 
 export const normCode = (v: unknown) =>
   String(v ?? "")
@@ -61,10 +76,33 @@ export const newPlayer = (name: unknown, id: string = crypto.randomUUID()): Play
   wantsRematch: false,
 });
 
-export function newRoom(code: string, hostName: unknown): Room {
+const validTz = (tz: unknown) => {
+  if (typeof tz !== "string" || !tz) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
+};
+
+/** Calendar day in the given time zone, as YYYY-MM-DD. */
+export const dayOf = (tz: string, at = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+
+const nameKey = (name: string) => name.trim().toLowerCase();
+
+/** The same two people share one tab, whichever room they play in. */
+export const pairKey = (a: string, b: string) => [nameKey(a), nameKey(b)].sort().join("|");
+
+/** Field name used in the stored tab for one player's total on one day. */
+export const tabField = (day: string, name: string) => `${day}|${nameKey(name)}`;
+
+export function newRoom(code: string, hostName: unknown, digits: unknown, tz: unknown): Room {
   return {
     code,
     v: 0,
+    digits: validDigits(digits),
     players: [newPlayer(hostName), null],
     phase: "waiting",
     starter: Math.random() < 0.5 ? 0 : 1,
@@ -74,6 +112,8 @@ export function newRoom(code: string, hostName: unknown): Room {
     winner: null,
     round: 1,
     score: [0, 0],
+    tz: validTz(tz),
+    tab: {},
   };
 }
 
@@ -95,16 +135,28 @@ function startSetting(room: Room) {
   }
 }
 
-/** Seat a second player. Returns an error message, or nothing on success. */
-export function addPlayer(room: Room, player: Player): string | void {
+/**
+ * Seat a second player and bring in this pair's saved tab (`saved` maps tabField → seconds).
+ * Returns an error message, or nothing on success.
+ */
+export function addPlayer(room: Room, player: Player, saved: Record<string, number> = {}): string | void {
   if (room.players[1]) return "This room already has two players.";
   room.players[1] = player;
+  const names = room.players.map((p) => nameKey(p!.name));
+  const tab: Room["tab"] = {};
+  for (const [field, secs] of Object.entries(saved)) {
+    const cut = field.indexOf("|");
+    const day = field.slice(0, cut);
+    const seat = names.indexOf(field.slice(cut + 1));
+    if (seat !== -1) (tab[day] ??= [0, 0])[seat] += Number(secs) || 0;
+  }
+  room.tab = tab;
   startSetting(room);
 }
 
 export function setSecret(room: Room, seat: Seat, secret: unknown): string | void {
   if (room.phase !== "setting") return "You can't change your number now.";
-  if (!isNumber(secret)) return `Your number must be exactly ${DIGITS} digits.`;
+  if (!isNumber(secret, room.digits)) return `Your number must be exactly ${room.digits} digits.`;
   room.players[seat]!.secret = secret;
   const [a, b] = room.players;
   if (a.secret && b?.secret) {
@@ -116,18 +168,21 @@ export function setSecret(room: Room, seat: Seat, secret: unknown): string | voi
 export function makeGuess(room: Room, seat: Seat, guess: unknown): string | void {
   if (room.phase !== "playing") return "The game isn't running.";
   if (room.turn !== seat) return "Wait for your turn.";
-  if (!isNumber(guess)) return `A guess is exactly ${DIGITS} digits.`;
+  if (!isNumber(guess, room.digits)) return `A guess is exactly ${room.digits} digits.`;
 
   const other = (1 - seat) as Seat;
   const target = room.players[other]!.secret!;
   const n = room.guesses.filter((g) => g.by === seat).length + 1;
-  room.guesses.push({ by: seat, value: guess, marks: score(target, guess), n, at: Date.now() });
+  room.guesses.push({ by: seat, value: guess, ...score(target, guess), n, at: Date.now() });
 
   const cracked = guess === target;
   const finish = (winner: Seat | "draw") => {
     room.phase = "over";
     room.winner = winner;
-    if (winner !== "draw") room.score[winner]++;
+    if (winner === "draw") return;
+    room.score[winner]++;
+    room.tab ??= {};
+    (room.tab[dayOf(room.tz)] ??= [0, 0])[winner] += REWARD_SECS;
   };
 
   if (room.pendingWin !== null) finish(cracked ? "draw" : room.pendingWin); // the last-chance guess
@@ -153,6 +208,7 @@ export function viewFor(room: Room, you: Seat, online: [boolean, boolean]): Game
   return {
     code: room.code,
     v: room.v,
+    digits: room.digits,
     you,
     phase: room.phase,
     turn: room.turn,
@@ -165,6 +221,14 @@ export function viewFor(room: Room, you: Seat, online: [boolean, boolean]): Game
     players: room.players.map((p, i) =>
       p ? { name: p.name, connected: online[i], ready: !!p.secret, wantsRematch: p.wantsRematch } : null,
     ) as GameView["players"],
+    tab: {
+      today: dayOf(room.tz ?? "UTC"),
+      reward: REWARD_SECS,
+      days: Object.entries(room.tab ?? {})
+        .sort((a, b) => b[0].localeCompare(a[0]))
+        .slice(0, 14)
+        .map(([day, secs]) => ({ day, secs })),
+    },
     mySecret: room.players[you]?.secret ?? null,
     opponentSecret: room.phase === "over" && opp ? opp.secret : null,
   };
